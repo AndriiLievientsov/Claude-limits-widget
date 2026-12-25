@@ -57,7 +57,7 @@ for cls in ("Tk", "Canvas", "Menu", "Toplevel", "Text", "Button", "Label"):
 fake.StringVar, fake.BooleanVar = Var, Var
 fake.TclError = type("TclError", (Exception,), {})
 msg = types.ModuleType("tkinter.messagebox")
-msg.askokcancel = lambda *a, **k: True
+msg.askokcancel = msg.showerror = lambda *a, **k: True
 fake.messagebox = msg
 sys.modules["tkinter"], sys.modules["tkinter.messagebox"] = fake, msg
 
@@ -230,6 +230,38 @@ class Smoke(unittest.TestCase):
         self.assertFalse(self.w.hovering)
 
 
+@unittest.skipUnless(sys.platform == "win32", "реестр есть только в Windows")
+class Autostart(unittest.TestCase):
+    tearDown = Smoke.tearDown
+
+    def setUp(self):
+        saved = lw.RUN_KEY
+        lw.RUN_KEY = r"Software\ClaudeLimitsWidgetTest"  # настоящий автозапуск не трогаем
+        self.addCleanup(setattr, lw, "RUN_KEY", saved)
+        import winreg
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, lw.RUN_KEY).Close()
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, lw.RUN_KEY)
+        Smoke.setUp(self)
+
+    def test_menu_switches_registry_entry(self):
+        self.assertFalse(self.w.autostart_var.get())
+        for on in (True, False, False):  # повторное выключение не падает
+            self.w.autostart_var.set(on)
+            self.w._autostart_toggled()
+            self.assertEqual((lw.autostart_enabled(), self.w.autostart_var.get()), (on, on))
+
+    def test_checkbox_returns_when_registry_refuses(self):
+        saved = lw.set_autostart
+        self.addCleanup(setattr, lw, "set_autostart", saved)
+
+        def refuse(_on):
+            raise PermissionError("нет доступа")
+        lw.set_autostart = refuse
+        self.w.autostart_var.set(True)
+        self.w._autostart_toggled()
+        self.assertFalse(self.w.autostart_var.get())
+
+
 class Taskbar(unittest.TestCase):
     tearDown, texts = Smoke.tearDown, Smoke.texts
     BAR = (1, (0, 1392, 2560, 1440), 2339, True, 1985)
@@ -329,9 +361,9 @@ class Taskbar(unittest.TestCase):
     def test_blocks_view(self):
         self.switch(True)
         self.w.cfg["strip_view"] = "blocks"
-        for pct, filled in ((0, 0), (2, 0), (12, 1), (57, 3), (100, 5)):
+        for pct, filled in ((0, 0), (0.3, 0), (2, 1), (10, 1), (12, 1), (57, 3), (100, 5)):
             self.w.data = core.Data([core.Window("five_hour", pct, NOW + 3600)], updated_at=NOW)
-            self.assertIn(f"{pct}%", self.drawn())
+            self.assertIn(f"{pct:.0f}%", self.drawn())
             shapes = [k["fill"] for n, a, k in self.w.canvas.calls if n == "create_polygon"]
             self.assertEqual((len(shapes), sum(map(bool, shapes))), (5, filled))
 
