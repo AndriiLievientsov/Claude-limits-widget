@@ -326,6 +326,15 @@ class Taskbar(unittest.TestCase):
         self.assertIn(self.w.pal["bg"], fills())
         self.assertEqual((self.w._chrome, self.w.catcher), (None, None))
 
+    def test_blocks_view(self):
+        self.switch(True)
+        self.w.cfg["strip_view"] = "blocks"
+        for pct, filled in ((0, 0), (2, 0), (12, 1), (57, 3), (100, 5)):
+            self.w.data = core.Data([core.Window("five_hour", pct, NOW + 3600)], updated_at=NOW)
+            self.assertIn(f"{pct}%", self.drawn())
+            shapes = [k["fill"] for n, a, k in self.w.canvas.calls if n == "create_polygon"]
+            self.assertEqual((len(shapes), sum(map(bool, shapes))), (5, filled))
+
     def test_single_color(self):
         self.switch(True)
         self.w._vars["strip_color"] = Var("Белый")

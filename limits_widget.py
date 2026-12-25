@@ -23,7 +23,7 @@ DEFAULTS = {
     "compact": False, "pulse": True, "snap": True, "ghost": False,
     "reset_abs": False, "rounded": False, "auto_login": True, "pace": True,
     "history": True, "notify": True, "show_session": True, "taskbar": False,
-    "strip_color": "level",
+    "strip_color": "level", "strip_view": "bars",
 }
 
 PALETTES = {
@@ -67,6 +67,8 @@ def load_config() -> dict:
         cfg["accent"] = "Зелёный"
     if cfg["strip_color"] not in STRIP_COLORS:
         cfg["strip_color"] = "level"
+    if cfg["strip_view"] not in ("bars", "blocks"):
+        cfg["strip_view"] = "bars"
     return cfg
 
 
@@ -349,6 +351,7 @@ class Widget:
                          [("Авто (как в Windows)", "auto"), ("Тёмная", "dark"), ("Светлая", "light")])
         self._radio_menu(m, "Цвет шкал", "accent", [(n, n) for n in ACCENTS])
         if sys.platform == "win32":
+            self._radio_menu(m, "Вид на панели задач", "strip_view", [("Шкалы", "bars"), ("Сегменты", "blocks")])
             self._radio_menu(m, "Цвет на панели задач", "strip_color",
                              [("По уровню расхода", "level")] + [(n, n) for n in STRIP_COLORS])
         self._radio_menu(m, "Прозрачность", "alpha",
@@ -979,6 +982,14 @@ class Widget:
                       fill=self._freshness_color(), outline="")
         return y + px(28)
 
+    def _blocks(self, x: int, y: float, pct: float, color: str) -> None:
+        """Пять косых сегментов: закрашенные — израсходовано (с округлением до 20%), остальные контуром."""
+        px, filled = self.px, round(min(max(pct, 0), 100) / 20)
+        for i in range(5):
+            left, h = x + i * px(12), px(3)
+            self.canvas.create_polygon(left + px(3), y - h, left + px(12), y - h, left + px(9), y + h, left, y + h,
+                                       fill=color if i < filled else "", outline=color)
+
     def _strip_palette(self) -> dict:
         pal = STRIP_PALETTES[system_theme("SystemUsesLightTheme")]
         color = STRIP_COLORS.get(self.cfg["strip_color"])
@@ -1000,7 +1011,9 @@ class Widget:
         """Две строки для панели задач: 5 часов и неделя. Без пульсации."""
         d, c, pal, px, W = self.data, self.canvas, self.pal, self.px, self._W
         one = STRIP_COLORS.get(self.cfg["strip_color"])  # один цвет на всё, None — по уровню расхода
-        font, bold = ("Segoe UI", 8), ("Segoe UI", 8, "bold")
+        blocks = self.cfg["strip_view"] == "blocks"
+        name = "Consolas" if blocks else "Segoe UI"
+        font, bold = (name, 8), (name, 8, "bold")
         rows = [w for w in d.windows if w.kind in ("five_hour", "seven_day")]
         if not rows:
             text = "Нужен вход, нажми сюда" if d.auth_error else "Лимиты: нет данных"
@@ -1010,7 +1023,10 @@ class Widget:
             col = self._tint(one or core.color_for(max(w.percent, 0), w.severity, ACCENTS[self.cfg["accent"]]))
             c.create_text(px(8), y, anchor="w", text=core.short_label(w.kind),
                           fill=RED if d.error and not one else self._tint(pal["fg"]), font=font)
-            self._bar(px(36), y - px(2), px(92), px(4), w.percent, col)
+            if blocks:
+                self._blocks(px(35), y, w.percent, col)
+            else:
+                self._bar(px(36), y - px(2), px(92), px(4), w.percent, col)
             c.create_text(px(128), y, anchor="e", text=f"{max(w.percent, 0):.0f}%", fill=col, font=bold)
             c.create_text(W - px(8), y, anchor="e", text=self._reset_text(w, now), fill=self._tint(pal["dim"]), font=font)
 
