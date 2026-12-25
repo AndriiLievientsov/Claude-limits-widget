@@ -104,6 +104,37 @@ def system_theme(value: str = "AppsUseLightTheme") -> str:
         return "dark"
 
 
+RUN_KEY, RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "ClaudeLimitsWidget"
+
+
+def autostart_command() -> str:
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")  # без окна консоли
+    return f'"{windowless if windowless.exists() else exe}" "{Path(__file__).resolve()}"'
+
+
+def autostart_enabled() -> bool:
+    """Записан ли в автозапуск именно этот экземпляр (после переноса папки галочка снимется)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return winreg.QueryValueEx(key, RUN_NAME)[0] == autostart_command()
+    except (ImportError, OSError):
+        return False
+
+
+def set_autostart(on: bool) -> None:
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        if on:
+            winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
 def monitor_rects() -> list:
     """Рабочие области всех мониторов [(left, top, right, bottom)] в пикселях экрана; вне Windows пусто."""
     if sys.platform != "win32":
@@ -369,6 +400,9 @@ class Widget:
         m.add_separator()
         if sys.platform == "win32":
             self._check(m, "Панель задач (две строки у часов)", "taskbar")
+            self.autostart_var = tk.BooleanVar(value=autostart_enabled())  # хранится в реестре, не в конфиге
+            m.add_checkbutton(label="Запускать вместе с Windows", variable=self.autostart_var,
+                              command=self._autostart_toggled)
         self._check(m, "Поверх всех окон", "topmost")
         self._check(m, "Прилипать к краям экрана", "snap")
         self._check(m, "Бледнеть, когда мышь не рядом", "ghost")
@@ -424,6 +458,13 @@ class Widget:
         elif key == "ghost":
             self._apply_alpha()
         self.render()
+
+    def _autostart_toggled(self) -> None:
+        try:
+            set_autostart(self.autostart_var.get())
+        except OSError as exc:
+            messagebox.showerror("Автозапуск", f"Не удалось изменить автозапуск: {exc}")
+        self.autostart_var.set(autostart_enabled())
 
     def _radio_changed(self, key: str) -> None:
         value = self._vars[key].get()
@@ -983,8 +1024,11 @@ class Widget:
         return y + px(28)
 
     def _blocks(self, x: int, y: float, pct: float, color: str) -> None:
-        """Пять косых сегментов: закрашенные — израсходовано (с округлением до 20%), остальные контуром."""
-        px, filled = self.px, round(min(max(pct, 0), 100) / 20)
+        """Пять косых сегментов: закрашенные — израсходовано (с округлением до 20%), остальные контуром.
+
+        Первый загорается при любом видимом расходе, то есть от 1%.
+        """
+        px, filled = self.px, round(min(pct, 100) / 20) or int(round(pct) > 0)
         for i in range(5):
             left, h = x + i * px(12), px(3)
             self.canvas.create_polygon(left + px(3), y - h, left + px(12), y - h, left + px(9), y + h, left, y + h,
