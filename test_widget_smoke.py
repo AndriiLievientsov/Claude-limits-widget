@@ -63,6 +63,7 @@ sys.modules["tkinter"], sys.modules["tkinter.messagebox"] = fake, msg
 
 import limits_widget as lw  # noqa: E402
 
+core.PROJECTS = Path("нет такой папки")  # настоящие логи в тестах не читаем
 NOW = time.time()
 DATA = core.Data(
     [core.Window("five_hour", 57, NOW + 3 * 3600), core.Window("seven_day", 95, NOW + 6 * 86400, "normal"),
@@ -113,6 +114,15 @@ class Smoke(unittest.TestCase):
         self.w.canvas.calls.clear(); self.w.render()
         t = " | ".join(self.texts())
         self.assertNotIn("Opus 4", t); self.assertIn("Контекст сессии 18%", t)
+
+    def test_model_shares(self):
+        self.w.data = DATA
+        self.w.model_results.put([core.Share("opus", "Opus", 99.7), core.Share("haiku", "Haiku", 0.3)])
+        self.w._poll_results()
+        self.assertIn("Opus 100% · Haiku <1%", self.texts())
+        self.w.cfg["show_models"] = False
+        self.w.canvas.calls.clear(); self.w.render()
+        self.assertNotIn("Opus 100% · Haiku <1%", self.texts())
 
     def test_history_chart(self):
         def title_shown():
@@ -225,7 +235,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(mid, self.w.cfg["reset_abs"])
 
     def test_menu_actions(self):
-        for key in ("compact", "pace", "history", "notify", "pulse", "snap", "ghost", "rounded", "topmost", "reset_abs", "show_breakdown", "show_session", "show_history"):
+        for key in ("compact", "pace", "history", "notify", "pulse", "snap", "ghost", "rounded", "topmost", "reset_abs", "show_breakdown", "show_session", "show_history", "show_models"):
             self.w._vars[key].set(not self.w.cfg[key])
             self.w._toggled(key)
         for key, value in (("view", "rings"), ("size", "L"), ("theme", "light"), ("accent", "Синий"),

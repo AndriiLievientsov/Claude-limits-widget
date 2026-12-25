@@ -23,7 +23,7 @@ DEFAULTS = {
     "compact": False, "pulse": True, "snap": True, "ghost": False,
     "reset_abs": False, "rounded": False, "auto_login": True, "pace": True,
     "history": True, "notify": True, "show_session": True, "taskbar": False,
-    "show_history": True, "strip_color": "level", "strip_view": "bars",
+    "show_history": True, "show_models": True, "strip_color": "level", "strip_view": "bars",
 }
 
 PALETTES = {
@@ -49,6 +49,7 @@ STRIP_COLORS = {"Белый": "#ffffff", "Серый": "#a8a8a8", "Чёрный"
 TOAST_MS = 10_000
 HISTORY_CHARTS = {"five_hour": ("5 часов · за сутки", 86400), "seven_day": ("Неделя · за 7 дней", 7 * 86400)}
 HISTORY_SPAN = 7 * 86400
+MODELS_EVERY = 600  # как часто пересчитывать доли моделей по логам, с
 RED, AMBER = "#e5484d", "#f5a524"
 
 
@@ -298,6 +299,9 @@ class Widget:
         self.login_results: "queue.Queue[tuple]" = queue.Queue()
         self.last_hist = None  # последняя записанная строка истории
         self.hist = core.read_history(since=time.time() - HISTORY_SPAN)  # замеры для графика
+        self.models: list = []  # доли моделей в Claude Code (Share)
+        self.model_results: "queue.Queue[list]" = queue.Queue()
+        self.next_models_at = 0.0
         self.alert_state: dict = {}  # что уже сообщили по каждому окну
         self.toast = None
         self._filter_vars: dict = {}
@@ -330,6 +334,7 @@ class Widget:
         self._place()
         self._dock()
         self.refresh()
+        self._refresh_models()
         self.root.after(200, self._poll_results)
         self.root.after(REDRAW_MS, self._redraw_loop)
         self.root.after(FILE_POLL_MS, self._auto_refresh)
@@ -395,6 +400,7 @@ class Widget:
         self._check(m, "Время сброса: точное («в 14:40»)", "reset_abs")
         self._check(m, "Неделя по продуктам", "show_breakdown")
         self._check(m, "График истории", "show_history")
+        self._check(m, "Модели в Claude Code за 7 дней", "show_models")
         self._check(m, "Карточка сессии Claude Code", "show_session")
         self._check(m, "Темп и прогноз исчерпания", "pace")
         self._check(m, "Пульсация при 90% и выше", "pulse")
@@ -457,6 +463,8 @@ class Widget:
             self.root.attributes("-topmost", self.cfg["topmost"] or self.bar is not None)
         elif key == "taskbar":
             self._taskbar_toggled()
+        elif key == "show_models":
+            self._refresh_models()
         elif key == "rounded":
             self._apply_chrome()
         elif key == "ghost":
@@ -699,6 +707,19 @@ class Widget:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _refresh_models(self) -> None:
+        if not self.cfg["show_models"] or time.time() < self.next_models_at:
+            return
+        self.next_models_at = time.time() + MODELS_EVERY
+
+        def work() -> None:
+            try:
+                self.model_results.put(core.read_model_shares())
+            except Exception:  # нет логов или прав: полоски просто не будет
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _poll_results(self) -> None:
         try:
             while True:
@@ -726,6 +747,11 @@ class Widget:
         try:
             while True:
                 self._login_done(*self.login_results.get_nowait())
+        except queue.Empty:
+            pass
+        try:
+            self.models = self.model_results.get_nowait()
+            self.render()
         except queue.Empty:
             pass
         self._dock()
@@ -827,6 +853,7 @@ class Widget:
     def _auto_refresh(self) -> None:
         if self.cfg["mode"] == "file" or time.time() >= self.next_live_at:
             self.refresh()
+        self._refresh_models()
         self.root.after(FILE_POLL_MS, self._auto_refresh)
 
     def _redraw_loop(self) -> None:
@@ -921,7 +948,10 @@ class Widget:
             y = self._draw_header(y)
             y = self._draw_rings(visible, y, now) if cfg["view"] == "rings" else self._draw_bars(visible, y, now)
             y = self._draw_history(visible, y, now)
-            y = self._draw_breakdown(y)
+            if cfg["show_breakdown"]:
+                y = self._draw_shares(y, "Неделя по продуктам", self.data.breakdown, core.BREAKDOWN_COLORS)
+            if cfg["show_models"]:
+                y = self._draw_shares(y, "Модели в Code · за 7 дней (оценка)", self.models, core.MODEL_COLORS)
             y = self._draw_session(y, now) if self._has_session(now) else self._draw_context(y)
             y = self._draw_note(y, now)
         height = max(y + self._PAD // 2, px(40))
@@ -1110,22 +1140,23 @@ class Widget:
                 c.create_line(*pts, fill=color, width=max(px(1.5), 1))
         return y + px(48)
 
-    def _draw_breakdown(self, y: int) -> int:
-        d, c, pal, px, W, PAD = self.data, self.canvas, self.pal, self.px, self._W, self._PAD
-        total = sum(max(r.percent, 0) for r in d.breakdown)
-        if not (self.cfg["show_breakdown"] and total > 0):
+    def _draw_shares(self, y: int, title: str, shares: list, colors: dict) -> int:
+        """Полоска из долей с подписью под ней."""
+        c, pal, px, W, PAD = self.canvas, self.pal, self.px, self._W, self._PAD
+        total = sum(max(r.percent, 0) for r in shares)
+        if total <= 0:
             return y
         inner = W - 2 * PAD
-        c.create_text(PAD, y - px(6), anchor="nw", text="Неделя по продуктам", fill=pal["dim"], font=self.font(8))
+        c.create_text(PAD, y - px(6), anchor="nw", text=title, fill=pal["dim"], font=self.font(8))
         by, x = y + px(10), PAD
-        for r in d.breakdown:
+        for r in shares:
             if r.percent <= 0:
                 continue
             seg = inner * r.percent / total
             c.create_rectangle(x, by, x + seg, by + px(6), outline="",
-                               fill=self._tint(core.BREAKDOWN_COLORS.get(r.key, "#8a8a8a")))
+                               fill=self._tint(colors.get(r.key, "#8a8a8a")))
             x += seg
-        legend = " · ".join(f"{r.name} {r.percent:.0f}%" for r in d.breakdown if r.percent > 0)
+        legend = " · ".join(f"{r.name} {f'{r.percent:.0f}' if r.percent >= 1 else '<1'}%" for r in shares if r.percent > 0)
         c.create_text(PAD, by + px(9), anchor="nw", width=inner, text=legend,
                       fill=self._tint(pal["fg"]), font=self.font(8))
         return y + px(46)
