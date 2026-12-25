@@ -17,7 +17,7 @@
 | `test_core.py`, `test_widget_smoke.py` | unittest. Виджетный смоук-тест подменяет `tkinter` заглушкой (Dummy/Var), поэтому работает без дисплея. |
 | `README.md` | Инструкция для пользователя. |
 
-Тесты: `python -m unittest -q` (сейчас 76, все проходят). Запускать после любой правки.
+Тесты: `python -m unittest -q` (сейчас 81, все проходят). Запускать после любой правки.
 
 ## Источники данных (режимы `mode`)
 
@@ -46,7 +46,7 @@
 
 - Конфиг: `~/.claude-limits-widget.json`, значения по умолчанию — `DEFAULTS` в `limits_widget.py`
   (`view` bars/rings, `size` S/M/L, `theme` auto/dark/light, `accent`, `compact`, `pulse`, `snap`, `ghost`,
-  `reset_abs`, `rounded`, `auto_login`, `pace`, `history`, `notify`, `hidden`, `shown_extra`, `show_breakdown`, `show_session`, `taskbar`, `strip_color`, `strip_view` bars/blocks, `alpha`, `topmost`, `x`, `y`).
+  `reset_abs`, `rounded`, `auto_login`, `pace`, `history`, `notify`, `hidden`, `shown_extra`, `show_breakdown`, `show_session`, `show_history`, `taskbar`, `strip_color`, `strip_view` bars/blocks, `alpha`, `topmost`, `x`, `y`).
   Новый ключ добавлять в `DEFAULTS`, валидацию — в `load_config`.
 - Отрисовка: один `Canvas`, `render()` вызывает `_draw_header / _draw_bars | _draw_rings | _draw_compact /
   _draw_breakdown / _draw_context / _draw_note / _draw_login_button`. Кнопки на канвасе — через `_buttons`
@@ -98,7 +98,8 @@
   `core.parse_sessions` / `Session` / `cache_percent` / `format_duration` / `compact_hint`;
   `Widget._draw_session` (ключ конфига `show_session`). Работает только в режиме file. Вид на экране не проверен.
 - **Этап 4.** Доли по моделям из `~/.claude/projects/*.jsonl` (только Code).
-- **Этап 5.** Мини-график истории (иконка в трее не нужна: её заменили строки на панели задач).
+- **Этап 5 (сделан).** Мини-график истории: `core.history_lines` (перерыв больше двух heartbeat рвёт линию),
+  `Widget._draw_history`, замеры за 7 дней в `self.hist` (иконка в трее не нужна: её заменили строки на панели задач).
 - **Дизайн (ждёт выбора пользователя):** переключатель стиля шкал (сплошная / сегменты / градиент /
   полукруг-gauge / концентрические кольца), пресеты, анимации, пользовательские пороги, подсказки при наведении.
 

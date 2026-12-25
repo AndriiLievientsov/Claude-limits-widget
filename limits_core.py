@@ -380,6 +380,21 @@ def read_history(path: Path | None = None, since: float = 0) -> list:
     return out
 
 
+def history_lines(recs: list, kind: str, start: float, end: float) -> list:
+    """Линии графика [[(доля времени 0–1, процент), …], …]; перерыв в замерах разрывает линию."""
+    lines, last = [], None
+    for r in recs:
+        point = r["w"].get(kind)
+        if not start <= r["t"] <= end or not isinstance(point, list) or not point \
+                or not isinstance(point[0], (int, float)):
+            continue
+        if last is None or r["t"] - last > 2 * HISTORY_HEARTBEAT:  # виджет не работал: что было, неизвестно
+            lines.append([])
+        lines[-1].append(((r["t"] - start) / (end - start), min(max(point[0], 0), 100)))
+        last = r["t"]
+    return lines
+
+
 # ---------- темп и прогноз ----------
 DURATIONS = {"five_hour": 5 * 3600, "seven_day": 7 * 86400, "seven_day_opus": 7 * 86400,
              "seven_day_sonnet": 7 * 86400}

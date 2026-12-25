@@ -23,7 +23,7 @@ DEFAULTS = {
     "compact": False, "pulse": True, "snap": True, "ghost": False,
     "reset_abs": False, "rounded": False, "auto_login": True, "pace": True,
     "history": True, "notify": True, "show_session": True, "taskbar": False,
-    "strip_color": "level", "strip_view": "bars",
+    "show_history": True, "strip_color": "level", "strip_view": "bars",
 }
 
 PALETTES = {
@@ -47,6 +47,8 @@ STRIP_PALETTES = {
 }
 STRIP_COLORS = {"Белый": "#ffffff", "Серый": "#a8a8a8", "Чёрный": "#1b1b1b", **ACCENTS}
 TOAST_MS = 10_000
+HISTORY_CHARTS = {"five_hour": ("5 часов · за сутки", 86400), "seven_day": ("Неделя · за 7 дней", 7 * 86400)}
+HISTORY_SPAN = 7 * 86400
 RED, AMBER = "#e5484d", "#f5a524"
 
 
@@ -295,6 +297,7 @@ class Widget:
         self.last_login_try = 0.0
         self.login_results: "queue.Queue[tuple]" = queue.Queue()
         self.last_hist = None  # последняя записанная строка истории
+        self.hist = core.read_history(since=time.time() - HISTORY_SPAN)  # замеры для графика
         self.alert_state: dict = {}  # что уже сообщили по каждому окну
         self.toast = None
         self._filter_vars: dict = {}
@@ -391,6 +394,7 @@ class Widget:
         self._check(m, "Компактный режим (разворачивается при наведении)", "compact")
         self._check(m, "Время сброса: точное («в 14:40»)", "reset_abs")
         self._check(m, "Неделя по продуктам", "show_breakdown")
+        self._check(m, "График истории", "show_history")
         self._check(m, "Карточка сессии Claude Code", "show_session")
         self._check(m, "Темп и прогноз исчерпания", "pace")
         self._check(m, "Пульсация при 90% и выше", "pulse")
@@ -735,6 +739,7 @@ class Widget:
             err = core.append_history(rec)
             if err is None:
                 self.last_hist = rec
+                self.hist = [r for r in self.hist if r["t"] >= rec["t"] - HISTORY_SPAN] + [rec]
 
     def _check_alerts(self, res) -> None:
         windows = [w for w in res.windows if self._is_visible(w.kind)]
@@ -915,6 +920,7 @@ class Widget:
         else:
             y = self._draw_header(y)
             y = self._draw_rings(visible, y, now) if cfg["view"] == "rings" else self._draw_bars(visible, y, now)
+            y = self._draw_history(visible, y, now)
             y = self._draw_breakdown(y)
             y = self._draw_session(y, now) if self._has_session(now) else self._draw_context(y)
             y = self._draw_note(y, now)
@@ -1073,6 +1079,36 @@ class Widget:
                 self._bar(px(36), y - px(2), px(92), px(4), w.percent, col)
             c.create_text(px(128), y, anchor="e", text=f"{max(w.percent, 0):.0f}%", fill=col, font=bold)
             c.create_text(W - px(8), y, anchor="e", text=self._reset_text(w, now), fill=self._tint(pal["dim"]), font=font)
+
+    def _draw_history(self, visible, y: int, now: float) -> int:
+        """Маленькие графики расхода рядом; высота поля — от 0 до 100%."""
+        if not self.cfg["show_history"]:
+            return y
+        charts = []
+        for w in visible:
+            if w.kind in HISTORY_CHARTS:
+                title, span = HISTORY_CHARTS[w.kind]
+                lines = core.history_lines(self.hist, w.kind, now - span, now)
+                if lines:
+                    charts.append((title, lines))
+        if not charts:
+            return y
+        c, pal, px, W, PAD = self.canvas, self.pal, self.px, self._W, self._PAD
+        gap, height, top = px(12), px(26), y + px(10)
+        width = (W - 2 * PAD - gap * (len(charts) - 1)) / len(charts)
+        color = self._tint(ACCENTS[self.cfg["accent"]])
+        for i, (title, lines) in enumerate(charts):
+            x, bottom = PAD + i * (width + gap), top + height
+            c.create_text(x, y - px(6), anchor="nw", text=title, fill=pal["dim"], font=self.font(8))
+            c.create_rectangle(x, top, x + width, bottom, fill=core.mix(pal["track"], pal["bg"], 0.5), outline="")
+            for line in lines:
+                pts = [(x + t * width, bottom - pct / 100 * height) for t, pct in line]
+                if pts[-1][0] - pts[0][0] < px(2):  # один замер или короткий отрезок: иначе его не видно
+                    pts = [(pts[-1][0] - px(2), pts[-1][1]), pts[-1]]
+                c.create_polygon((pts[0][0], bottom), *pts, (pts[-1][0], bottom), outline="",
+                                 fill=core.mix(color, pal["bg"], 0.65))
+                c.create_line(*pts, fill=color, width=max(px(1.5), 1))
+        return y + px(48)
 
     def _draw_breakdown(self, y: int) -> int:
         d, c, pal, px, W, PAD = self.data, self.canvas, self.pal, self.px, self._W, self._PAD
