@@ -344,6 +344,26 @@ class Statusline(unittest.TestCase):
         self.assertEqual(sl.merge_sessions(None, None, NOW), {})
 
 
+class HistoryLines(unittest.TestCase):
+    @staticmethod
+    def rec(t, pct, kind="five_hour"):
+        return {"t": t, "w": {kind: [pct, None]}}
+
+    def test_scales_filters_and_clamps(self):
+        recs = [self.rec(-1, 5), self.rec(0, 10), self.rec(50, 120), self.rec(100, 0), self.rec(101, 5)]
+        self.assertEqual(core.history_lines(recs, "five_hour", 0, 100), [[(0, 10), (0.5, 100), (1, 0)]])
+        self.assertEqual(core.history_lines(recs, "seven_day", 0, 100), [])
+
+    def test_gap_breaks_line(self):
+        gap = 2 * core.HISTORY_HEARTBEAT
+        recs = [self.rec(0, 1), self.rec(gap, 2), self.rec(2 * gap + 1, 3)]
+        self.assertEqual([len(x) for x in core.history_lines(recs, "five_hour", 0, 5 * gap)], [2, 1])
+
+    def test_damaged_points_skipped(self):
+        recs = [{"t": 1, "w": {"five_hour": bad}} for bad in (None, [], "x", [None], {"a": 1})]
+        self.assertEqual(core.history_lines(recs, "five_hour", 0, 10), [])
+
+
 class Files(unittest.TestCase):
     def test_snapshot_roundtrip_and_errors(self):
         with tempfile.TemporaryDirectory() as t:

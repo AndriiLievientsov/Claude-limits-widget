@@ -114,6 +114,28 @@ class Smoke(unittest.TestCase):
         t = " | ".join(self.texts())
         self.assertNotIn("Opus 4", t); self.assertIn("Контекст сессии 18%", t)
 
+    def test_history_chart(self):
+        def title_shown():
+            self.w.canvas.calls.clear(); self.w.render()
+            return [t for t in self.texts() if " · за " in t]
+        self.w.data = DATA
+        self.assertEqual(title_shown(), [])  # истории ещё нет: места не занимаем
+        self.w.results.put(DATA)
+        self.w._poll_results()
+        for self.w.cfg["view"] in ("bars", "rings"):
+            self.assertEqual(title_shown(), ["5 часов · за сутки", "Неделя · за 7 дней"])
+        self.w.cfg["hidden"] = ["seven_day"]
+        self.assertEqual(title_shown(), ["5 часов · за сутки"])
+        self.w.cfg["show_history"] = False
+        self.assertEqual(title_shown(), [])
+
+    def test_history_loaded_at_start_and_trimmed(self):
+        core.append_history({"t": NOW - lw.HISTORY_SPAN + 100, "w": {"five_hour": [5, None]}})
+        w = lw.Widget()
+        self.assertEqual(len(w.hist), 1)
+        w._record_history(core.Data(DATA.windows, updated_at=NOW + 1000))
+        self.assertEqual([r["t"] for r in w.hist], [round(NOW + 1000, 1)])
+
     def test_empty_and_error_states(self):
         for d in (core.Data(), core.Data(error="x"), core.Data([], None, None, "нет данных")):
             for view in ("bars", "rings"):
@@ -203,7 +225,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(mid, self.w.cfg["reset_abs"])
 
     def test_menu_actions(self):
-        for key in ("compact", "pace", "history", "notify", "pulse", "snap", "ghost", "rounded", "topmost", "reset_abs", "show_breakdown", "show_session"):
+        for key in ("compact", "pace", "history", "notify", "pulse", "snap", "ghost", "rounded", "topmost", "reset_abs", "show_breakdown", "show_session", "show_history"):
             self.w._vars[key].set(not self.w.cfg[key])
             self.w._toggled(key)
         for key, value in (("view", "rings"), ("size", "L"), ("theme", "light"), ("accent", "Синий"),
