@@ -1,4 +1,4 @@
-import json, subprocess, time, types, unittest, tempfile
+import json, os, subprocess, time, types, unittest, tempfile
 from pathlib import Path
 import limits_core as core
 
@@ -342,6 +342,53 @@ class Statusline(unittest.TestCase):
         self.assertEqual(len(merged), sl.MAX_SESSIONS)
         self.assertIn("new", merged); self.assertNotIn("stale", merged)
         self.assertEqual(sl.merge_sessions(None, None, NOW), {})
+
+
+class ModelShares(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    @staticmethod
+    def row(mid, model, ts="2027-01-15T07:00:00Z", **usage):
+        return json.dumps({"type": "assistant", "timestamp": ts, "requestId": "r",
+                           "message": {"id": mid, "model": model, "usage": usage}})
+
+    def write(self, name, *rows):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(rows), encoding="utf-8")
+        os.utime(path, (NOW, NOW))
+
+    def shares(self):
+        return {s.key: round(s.percent, 2) for s in core.read_model_shares(self.root, NOW)}
+
+    def test_cost(self):
+        self.assertAlmostEqual(core.usage_cost("claude-opus-5-6", {
+            "input_tokens": 1e6, "output_tokens": 1e6, "cache_read_input_tokens": 1e6, "cache_creation_input_tokens": 2e6,
+            "cache_creation": {"ephemeral_1h_input_tokens": 1e6}}), 4 + 20 + 0.2 + 5 + 8)
+        self.assertAlmostEqual(core.usage_cost("claude-opus-5-6", {"input_tokens": 1e6, "speed": "fast"}), 8)
+        self.assertAlmostEqual(core.usage_cost("claude-haiku-5-5", {"output_tokens": 1e6}), 0.5)
+        self.assertAlmostEqual(core.usage_cost("claude-haiku-5-5", {"input_tokens": 1e6}), 0.5)  # длинный запрос
+        self.assertEqual(core.usage_cost("<synthetic>", {"input_tokens": 5}), 0)
+        self.assertEqual(core.usage_cost("claude-opus-5-6", {"input_tokens": None, "cache_creation": None}), 0)
+
+    def test_shares_count_each_answer_once(self):
+        a = self.row("a", "claude-opus-5-6", output_tokens=1000)
+        b = self.row("b", "claude-sonnet-5-6", output_tokens=1000)
+        self.write("p/s1.jsonl", a, a, b)
+        self.write("p/s2/subagents/x.jsonl", a, self.row("c", "claude-sonnet-5-5", output_tokens=1000))
+        self.assertEqual(self.shares(), {"opus": 50, "sonnet": 50})
+
+    def test_old_and_broken_rows_skipped(self):
+        self.write("p/s.jsonl", self.row("old", "claude-haiku-5-5", ts="2027-01-01T00:00:00Z", output_tokens=9999),
+                   '{"usage": обрыв', '["usage"]', '{"type":"assistant","message":{"usage":{}}}',
+                   self.row("n", "claude-opus-5-6", output_tokens=1))
+        self.assertEqual(self.shares(), {"opus": 100})
+
+    def test_no_logs(self):
+        self.assertEqual(core.read_model_shares(self.root / "нет", NOW), [])
 
 
 class HistoryLines(unittest.TestCase):

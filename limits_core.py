@@ -13,6 +13,7 @@ from pathlib import Path
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
 SNAPSHOT = CLAUDE_DIR / "limits-snapshot.json"
+PROJECTS = CLAUDE_DIR / "projects"  # логи сессий Claude Code
 CREDENTIALS = CLAUDE_DIR / ".credentials.json"
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 HISTORY = Path.home() / ".claude-limits-history.jsonl"
@@ -36,6 +37,16 @@ KNOWN = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "spend_
 SEVERITY_KIND = {"session": "five_hour", "weekly_all": "seven_day"}
 BREAKDOWN_NAMES = {"claude_code": "Code", "chat": "Чаты", "cowork": "Cowork", "other": "Прочее"}
 BREAKDOWN_COLORS = {"claude_code": "#3b82f6", "chat": "#a78bfa", "cowork": "#f59e0b", "other": "#8a8a8a"}
+MODEL_COLORS = {"opus": "#d97757", "sonnet": "#3b82f6", "haiku": "#14b8a6", "fable": "#a78bfa"}
+# (начало имени модели, цена входа, цена чтения из кэша), $ за млн токенов; берётся первая подходящая строка.
+# Выход у всех моделей стоит 5 цен входа, запись в кэш 1.25 (5 мин) или 2 (1 час).
+# https://platform.claude.com/docs/en/about-claude/pricing, декабрь 2026
+MODEL_PRICES = [
+    ("claude-fable-5-2", 8, 0.2), ("claude-fable-5-1", 10, 0.25), ("claude-fable", 10, 1),
+    ("claude-opus-5-5", 4, 0.2), ("claude-opus-5-6", 4, 0.2), ("claude-opus", 5, 0.5),
+    ("claude-sonnet-5-5", 2, 0.1), ("claude-sonnet-5-6", 2, 0.1), ("claude-sonnet-5", 2, 0.2), ("claude-sonnet", 3, 0.3),
+    ("claude-haiku-5-5", 0.1, 0.01), ("claude-haiku", 1, 0.1),
+]
 ORDER = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "spend_limit"]
 
 
@@ -193,6 +204,64 @@ def compact_hint(context_percent) -> str | None:
     if context_percent >= COMPACT_WARN:
         return "Пора /compact"
     return None
+
+
+def usage_cost(model: str, usage: dict) -> float:
+    """Сколько стоил бы ответ по ценам API, $; незнакомая модель — 0."""
+    price = next((p for p in MODEL_PRICES if model.startswith(p[0])), None)
+    if price is None:
+        return 0.0
+    _, base, cache_read = price
+
+    def num(d, key):
+        v = d.get(key) if isinstance(d, dict) else None
+        return v if isinstance(v, (int, float)) else 0
+    fresh, read = num(usage, "input_tokens"), num(usage, "cache_read_input_tokens")
+    write = num(usage, "cache_creation_input_tokens")
+    hour = num(usage.get("cache_creation"), "ephemeral_1h_input_tokens")
+    cost = (fresh + 1.25 * (write - hour) + 2 * hour + 5 * num(usage, "output_tokens")) * base + read * cache_read
+    if model.startswith("claude-haiku-5-5") and fresh + read + write > 100_000:
+        cost *= 5  # длинный запрос у этой модели дороже
+    return cost * (2 if usage.get("speed") == "fast" else 1) / 1e6
+
+
+def read_model_shares(root: Path | None = None, now: float | None = None, days: float = 7) -> list:
+    """Доли семейств моделей в Claude Code (Share, крупные первыми) по локальным логам, взвешенные ценой API.
+
+    Из логов берутся только имя модели, время и счётчики токенов.
+    shortcut: каждый раз читаем файлы целиком (300 МБ — около секунды); станет медленно — кэшировать по mtime.
+    """
+    since = (now if now is not None else time.time()) - days * 86400
+    seen, costs = set(), {}
+    for path in (root or PROJECTS).rglob("*.jsonl"):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"usage"' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue  # строка ещё дописывается
+                    msg = rec.get("message") if isinstance(rec, dict) else None
+                    if not isinstance(msg, dict) or rec.get("type") != "assistant" \
+                            or not isinstance(msg.get("usage"), dict) or not isinstance(msg.get("model"), str) \
+                            or (parse_reset(rec.get("timestamp")) or 0) < since:
+                        continue
+                    key = (msg.get("id"), rec.get("requestId"))
+                    if key in seen:  # один ответ записан несколькими строками, в копии сессии — ещё раз
+                        continue
+                    seen.add(key)
+                    cost = usage_cost(msg["model"], msg["usage"])
+                    if cost > 0:
+                        family = msg["model"].split("-")[1]
+                        costs[family] = costs.get(family, 0) + cost
+        except OSError:
+            continue
+    total = sum(costs.values())
+    return [Share(k, k.capitalize(), v / total * 100) for k, v in sorted(costs.items(), key=lambda kv: -kv[1])]
 
 
 def read_snapshot(now: float | None = None) -> Data:
