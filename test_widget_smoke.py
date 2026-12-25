@@ -230,6 +230,128 @@ class Smoke(unittest.TestCase):
         self.assertFalse(self.w.hovering)
 
 
+class Taskbar(unittest.TestCase):
+    tearDown, texts = Smoke.tearDown, Smoke.texts
+    BAR = (1, (0, 1392, 2560, 1440), 2339, True, 1985)
+
+    def setUp(self):
+        Smoke.setUp(self)
+        self.info, self.attached = self.BAR, []
+        saved = lw.taskbar_info, lw.attach_to_taskbar
+        self.addCleanup(lambda: (setattr(lw, "taskbar_info", saved[0]), setattr(lw, "attach_to_taskbar", saved[1])))
+        lw.taskbar_info = lambda: self.info
+        lw.attach_to_taskbar = lambda _id, bar, visible=True: self.attached.append((bar, visible))
+        self.w.data = DATA
+
+    def switch(self, on):
+        self.w.cfg["taskbar"] = on
+        self.w._taskbar_toggled()
+
+    def geo(self):
+        return [a[0] for n, a, k in self.w.root.calls if n == "geometry"][-1]
+
+    def drawn(self):
+        self.w.canvas.calls.clear(); self.w.render()
+        return self.texts()
+
+    def test_two_rows_next_to_tray(self):
+        self.w.cfg["hidden"] = ["seven_day"]  # фильтр большого вида строки не прячет
+        self.switch(True)
+        self.assertEqual([t for t in self.drawn() if t in ("5 ч", "Нед", "57%", "95%")], ["5 ч", "57%", "Нед", "95%"])
+        self.assertLess(int(self.geo().split("+")[1]) + 270, 2339)
+
+    def test_no_pulse(self):
+        self.switch(True)
+        self.w.cfg["pulse"] = True
+        frames = []
+        for self.w.pulse_on in (False, True):
+            self.w.canvas.calls.clear(); self.w.render()
+            frames.append([k.get("fill") for n, a, k in self.w.canvas.calls])
+        self.assertEqual(*frames)
+
+    def test_click_expands_and_collapses(self):
+        self.switch(True)
+        e, before = types.SimpleNamespace(x_root=5, y_root=5), self.w.cfg["reset_abs"]
+        for title_shown in (True, False):
+            self.w._press_start(e); self.w._press_end(e)
+            self.assertEqual("Claude · лимиты" in self.drawn(), title_shown)
+        self.assertEqual(self.w.cfg["reset_abs"], before)
+
+    def test_follows_tray_hides_in_fullscreen_and_survives_explorer_restart(self):
+        self.switch(True)
+        n = len(self.attached)
+        self.w._dock()
+        self.assertEqual(len(self.attached), n)  # без изменений окно не дёргаем
+        x = self.geo()
+        self.info = (1, self.BAR[1], 2300, True, 0); self.w._dock()
+        self.assertNotEqual(self.geo(), x)
+        self.info = (1, self.BAR[1], 2300, False, 0); self.w._dock()
+        self.assertEqual(self.attached[-1], (1, False))
+        self.info = None; self.w._dock()
+        self.info = (2, self.BAR[1], 2300, True, 0); self.w._dock()
+        self.assertEqual(self.attached[-1], (2, True))
+
+    def test_switch_off_restores_window(self):
+        self.w.cfg.update(x=100, y=100)
+        self.switch(True); self.switch(False)
+        self.assertEqual(self.attached[-1], (None, True))
+        self.assertIsNone(self.w.bar)
+        self.assertIn("Claude · лимиты", self.drawn())
+
+    def test_collapses_to_symbol_when_icons_reach_it(self):
+        self.switch(True)
+        self.assertIn("57%", self.drawn())
+        self.info = self.BAR[:4] + (2100,); self.w._dock()
+        self.assertEqual(self.drawn(), [])  # только символ, без текста
+        self.assertTrue([n for n, a, k in self.w.canvas.calls if n == "create_line"])
+        e = types.SimpleNamespace(x_root=5, y_root=5)
+        self.w._press_start(e); self.w._press_end(e)
+        self.assertIn("Claude · лимиты", self.drawn())
+        self.w._press_start(e); self.w._press_end(e)
+        self.assertEqual(self.drawn(), [])
+        self.info = self.BAR; self.w._dock()
+        self.assertIn("57%", self.drawn())
+
+    def test_background_is_transparent_only_on_the_taskbar(self):
+        def fills():
+            self.w.canvas.calls.clear(); self.w.render()
+            return {k["fill"] for n, a, k in self.w.canvas.calls if n in ("create_polygon", "create_rectangle")}
+        self.w.cfg["rounded"] = False
+        self.switch(True)
+        fills()
+        self.assertIn(self.w._chrome, [p["bg"] for p in lw.STRIP_PALETTES.values()])
+        self.assertFalse(fills() & {p["bg"] for p in lw.PALETTES.values()})
+        self.assertIsNotNone(self.w.catcher)
+        self.switch(False)
+        self.assertIn(self.w.pal["bg"], fills())
+        self.assertEqual((self.w._chrome, self.w.catcher), (None, None))
+
+    def test_blocks_view(self):
+        self.switch(True)
+        self.w.cfg["strip_view"] = "blocks"
+        for pct, filled in ((0, 0), (2, 0), (12, 1), (57, 3), (100, 5)):
+            self.w.data = core.Data([core.Window("five_hour", pct, NOW + 3600)], updated_at=NOW)
+            self.assertIn(f"{pct}%", self.drawn())
+            shapes = [k["fill"] for n, a, k in self.w.canvas.calls if n == "create_polygon"]
+            self.assertEqual((len(shapes), sum(map(bool, shapes))), (5, filled))
+
+    def test_single_color(self):
+        self.switch(True)
+        self.w._vars["strip_color"] = Var("Белый")
+        self.w._radio_changed("strip_color")
+        self.w.canvas.calls.clear(); self.w.render()
+        self.assertEqual({k["fill"] for n, a, k in self.w.canvas.calls if n == "create_text"}, {"#ffffff"})
+        lw.save_config({**self.w.cfg, "strip_color": "нет такого"})
+        self.assertEqual(lw.load_config()["strip_color"], "level")
+
+    def test_no_data_and_login(self):
+        self.switch(True)
+        self.w.data = core.Data(error="x")
+        self.assertEqual(self.drawn(), ["Лимиты: нет данных"])
+        self.w.data = core.Data(error="x", auth_error=True)
+        self.assertIn("Нужен вход", self.drawn()[0])
+
+
 class LoginButton(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

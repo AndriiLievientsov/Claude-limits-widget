@@ -22,7 +22,8 @@ DEFAULTS = {
     "view": "bars", "size": "M", "theme": "auto", "accent": "Зелёный",
     "compact": False, "pulse": True, "snap": True, "ghost": False,
     "reset_abs": False, "rounded": False, "auto_login": True, "pace": True,
-    "history": True, "notify": True, "show_session": True,
+    "history": True, "notify": True, "show_session": True, "taskbar": False,
+    "strip_color": "level", "strip_view": "bars",
 }
 
 PALETTES = {
@@ -36,6 +37,15 @@ STALE_SECONDS = 300
 AUTO_LOGIN_COOLDOWN, AUTO_LOGIN_MAX_FAILS = 1800, 3
 FILE_POLL_MS, LIVE_POLL_MS, REDRAW_MS, PULSE_MS = 5_000, 120_000, 30_000, 700
 GHOST_ALPHA = 0.35
+STRIP_W, SYMBOL_W = 206, 42  # ширина на панели задач: две строки и свёрнутый символ
+CLAUDE_COLOR = "#d97757"
+# На панели задач фон прозрачный, поэтому цвета и ключ прозрачности берём под тему самой панели:
+# края букв сглаживаются к цвету ключа, и он должен быть близок к фону.
+STRIP_PALETTES = {
+    "dark": {"bg": KEYCOLOR, "track": "#4a4a4a", "fg": "#ffffff", "dim": "#d0d0d0"},
+    "light": {"bg": "#f3f2f1", "track": "#c4c4c4", "fg": "#1b1b1b", "dim": "#4a4a4a"},
+}
+STRIP_COLORS = {"Белый": "#ffffff", "Серый": "#a8a8a8", "Чёрный": "#1b1b1b", **ACCENTS}
 TOAST_MS = 10_000
 RED, AMBER = "#e5484d", "#f5a524"
 
@@ -55,6 +65,10 @@ def load_config() -> dict:
         cfg["theme"] = "auto"
     if cfg["accent"] not in ACCENTS:
         cfg["accent"] = "Зелёный"
+    if cfg["strip_color"] not in STRIP_COLORS:
+        cfg["strip_color"] = "level"
+    if cfg["strip_view"] not in ("bars", "blocks"):
+        cfg["strip_view"] = "bars"
     return cfg
 
 
@@ -79,13 +93,13 @@ def enable_dpi_awareness() -> None:
         pass
 
 
-def system_theme() -> str:
-    """«light» или «dark» по настройке Windows; где её нет, тёмная."""
+def system_theme(value: str = "AppsUseLightTheme") -> str:
+    """«light» или «dark» по настройке Windows; где её нет, тёмная. У панели задач своя: SystemUsesLightTheme."""
     try:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                              r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        return "light" if winreg.QueryValueEx(key, "AppsUseLightTheme")[0] else "dark"
+        return "light" if winreg.QueryValueEx(key, value)[0] else "dark"
     except Exception:
         return "dark"
 
@@ -118,6 +132,74 @@ def monitor_rects() -> list:
         return rects
     except Exception:
         return []
+
+
+def _user32():
+    """Свой экземпляр user32 с типами: без них 64-битные дескрипторы окон обрезаются."""
+    import ctypes
+    from ctypes import wintypes as wt
+    u = ctypes.WinDLL("user32")
+    u.FindWindowW.restype, u.FindWindowW.argtypes = wt.HWND, [wt.LPCWSTR, wt.LPCWSTR]
+    u.FindWindowExW.restype, u.FindWindowExW.argtypes = wt.HWND, [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    u.GetAncestor.restype, u.GetAncestor.argtypes = wt.HWND, [wt.HWND, wt.UINT]
+    u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    u.GetWindowLongPtrW.restype, u.GetWindowLongPtrW.argtypes = ctypes.c_ssize_t, [wt.HWND, ctypes.c_int]
+    u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_void_p]
+    u.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UINT]
+    return u
+
+
+def taskbar_centered() -> bool:
+    """Значки панели по центру (Windows 11, если не выбрано «слева»)."""
+    if sys.getwindowsversion().build < 22000:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") as key:
+            return winreg.QueryValueEx(key, "TaskbarAl")[0] != 0
+    except OSError:
+        return True
+
+
+def taskbar_info():
+    """Основная панель задач: (hwnd, (left, top, right, bottom), левый край трея, видна ли, правый край значков).
+
+    None, если панели нет.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u, r = _user32(), wintypes.RECT()
+        bar = u.FindWindowW("Shell_TrayWnd", None)
+        if not bar or not u.GetWindowRect(bar, ctypes.byref(r)):
+            return None
+        rect = (r.left, r.top, r.right, r.bottom)
+        tray = u.FindWindowExW(bar, None, "TrayNotifyWnd", None)
+        tray_left = r.left if tray and u.GetWindowRect(tray, ctypes.byref(r)) else rect[2]
+        # Ряд значков стоит по центру, поэтому его правый край зеркален левому краю «Пуска».
+        # shortcut: при значках слева край неизвестен (0, не сворачиваемся); понадобится — брать из UI Automation
+        start = u.FindWindowExW(bar, None, "Start", None)
+        centered = start and taskbar_centered() and u.GetWindowRect(start, ctypes.byref(r))
+        icons_right = rect[0] + rect[2] - r.left if centered else 0
+        # под полноэкранным окном Windows снимает с панели WS_EX_TOPMOST
+        return bar, rect, tray_left, bool(u.GetWindowLongPtrW(bar, -20) & 0x8), icons_right
+    except Exception:
+        return None
+
+
+def attach_to_taskbar(win_id: int, bar, visible: bool = True) -> None:
+    """Делает панель владельцем окна, чтобы она его не перекрывала; bar=None отвязывает."""
+    try:
+        u = _user32()
+        hwnd = u.GetAncestor(win_id, 2)
+        u.SetWindowLongPtrW(hwnd, -8, bar)
+        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13 | (0x40 if visible else 0x80))  # без сдвига и фокуса
+    except Exception:
+        pass
 
 
 def pick_monitor(rects: list, cx: int, cy: int) -> tuple:
@@ -185,6 +267,12 @@ class Widget:
         self.alert_state: dict = {}  # что уже сообщили по каждому окну
         self.toast = None
         self._filter_vars: dict = {}
+        self.bar = None  # taskbar_info(), пока виджет живёт на панели задач
+        self.expanded = False  # на панели задач: раскрыт ли большой вид
+        self.crowded = False  # значки панели дошли до строк: вместо них один символ
+        self._docked_at = None
+        self._chrome = None  # ключ прозрачности полосы, под который настроено окно; None — обычное окно
+        self.catcher = None  # почти невидимое окно под полосой: сквозь прозрачные места клики проваливаются
         self.theme_name = "dark"
         self.pal = PALETTES["dark"]
 
@@ -197,13 +285,7 @@ class Widget:
 
         self.canvas = tk.Canvas(self.root, width=10, height=10, highlightthickness=0, bd=0)
         self.canvas.pack(padx=1, pady=1)
-        self.canvas.bind("<ButtonPress-1>", self._press_start)
-        self.canvas.bind("<B1-Motion>", self._drag_move)
-        self.canvas.bind("<ButtonRelease-1>", self._press_end)
-        self.canvas.bind("<Enter>", self._enter)
-        self.canvas.bind("<Leave>", self._leave)
-        for ev in ("<Button-3>", "<Control-Button-1>"):
-            self.canvas.bind(ev, self._menu)
+        self._bind_mouse(self.canvas)
 
         self._build_menu()
         self._resolve_theme()
@@ -212,11 +294,21 @@ class Widget:
         self.render()
         self.root.update_idletasks()
         self._place()
+        self._dock()
         self.refresh()
         self.root.after(200, self._poll_results)
         self.root.after(REDRAW_MS, self._redraw_loop)
         self.root.after(FILE_POLL_MS, self._auto_refresh)
         self.root.after(PULSE_MS, self._pulse_loop)
+
+    def _bind_mouse(self, widget) -> None:
+        widget.bind("<ButtonPress-1>", self._press_start)
+        widget.bind("<B1-Motion>", self._drag_move)
+        widget.bind("<ButtonRelease-1>", self._press_end)
+        widget.bind("<Enter>", self._enter)
+        widget.bind("<Leave>", self._leave)
+        for ev in ("<Button-3>", "<Control-Button-1>"):
+            widget.bind(ev, self._menu)
 
     # ---------- размеры и шрифты ----------
     def px(self, n: float) -> int:
@@ -258,6 +350,10 @@ class Widget:
         self._radio_menu(m, "Тема", "theme",
                          [("Авто (как в Windows)", "auto"), ("Тёмная", "dark"), ("Светлая", "light")])
         self._radio_menu(m, "Цвет шкал", "accent", [(n, n) for n in ACCENTS])
+        if sys.platform == "win32":
+            self._radio_menu(m, "Вид на панели задач", "strip_view", [("Шкалы", "bars"), ("Сегменты", "blocks")])
+            self._radio_menu(m, "Цвет на панели задач", "strip_color",
+                             [("По уровню расхода", "level")] + [(n, n) for n in STRIP_COLORS])
         self._radio_menu(m, "Прозрачность", "alpha",
                          [("100%", "100"), ("90%", "90"), ("75%", "75"), ("60%", "60")])
         m.add_separator()
@@ -271,6 +367,8 @@ class Widget:
         self._check(m, "Писать историю замеров", "history")
         self._check(m, "Автоматически обновлять вход в Live", "auto_login")
         m.add_separator()
+        if sys.platform == "win32":
+            self._check(m, "Панель задач (две строки у часов)", "taskbar")
         self._check(m, "Поверх всех окон", "topmost")
         self._check(m, "Прилипать к краям экрана", "snap")
         self._check(m, "Бледнеть, когда мышь не рядом", "ghost")
@@ -318,7 +416,9 @@ class Widget:
         self.cfg[key] = bool(self._vars[key].get())
         save_config(self.cfg)
         if key == "topmost":
-            self.root.attributes("-topmost", self.cfg["topmost"])
+            self.root.attributes("-topmost", self.cfg["topmost"] or self.bar is not None)
+        elif key == "taskbar":
+            self._taskbar_toggled()
         elif key == "rounded":
             self._apply_chrome()
         elif key == "ghost":
@@ -361,12 +461,13 @@ class Widget:
 
     def _apply_chrome(self) -> None:
         pal = self.pal
-        if self.cfg["rounded"]:
-            self.root.configure(bg=KEYCOLOR)
-            self.canvas.configure(bg=KEYCOLOR)
+        if self._chrome or self.cfg["rounded"]:
+            key = self._chrome or KEYCOLOR
+            self.root.configure(bg=key)
+            self.canvas.configure(bg=key)
             self.canvas.pack_configure(padx=0, pady=0)
             try:
-                self.root.attributes("-transparentcolor", KEYCOLOR)
+                self.root.attributes("-transparentcolor", key)
             except tk.TclError:
                 pass  # не Windows: углы остаются прямыми
         else:
@@ -396,6 +497,51 @@ class Widget:
         x, y = clamp_into(int(self.cfg["x"]), int(self.cfg["y"]), w, h, self._monitors())
         self.root.geometry(f"+{x}+{y}")
 
+    def _dock(self) -> None:
+        """Держит окно у трея (или раскрытым над панелью); зовётся часто, двигает только при изменениях."""
+        info = taskbar_info() if self.cfg["taskbar"] else None
+        if info is None:  # Проводник перезапускается: остаёмся где были
+            return
+        bar, (_left, top, right, bottom), tray_left, visible, icons_right = info
+        old = (self.bar[1], self.crowded) if self.bar else None
+        self.bar, self.crowded = info, icons_right > tray_left - (STRIP_W + 8) * self.dpi
+        if old != (info[1], self.crowded):
+            self.render()
+        self.root.update_idletasks()
+        w, h = self.root.winfo_reqwidth(), self.root.winfo_reqheight()
+        if self.expanded:
+            x, y = right - w - self.px(8), top - h - self.px(8)
+        else:
+            x, y = tray_left - w - self.px(4), top + (bottom - top - h) // 2
+        if (bar, x, y, w, h, visible) != self._docked_at:
+            self._docked_at = (bar, x, y, w, h, visible)
+            if self.catcher is None:
+                self.catcher = tk.Toplevel(self.root)
+                self.catcher.overrideredirect(True)
+                self.catcher.attributes("-alpha", 0.01)
+                self._bind_mouse(self.catcher)
+            self.catcher.geometry(f"{w}x{h}+{x}+{y}")
+            self.catcher.update_idletasks()
+            attach_to_taskbar(self.catcher.winfo_id(), bar, visible and not self.expanded)
+            self.root.geometry(f"+{x}+{y}")
+            self.root.update_idletasks()  # иначе SetWindowPos ниже отменит ещё не применённый сдвиг
+            attach_to_taskbar(self.root.winfo_id(), bar, visible)
+
+    def _taskbar_toggled(self) -> None:
+        self.expanded = False
+        if self.cfg["taskbar"]:
+            self._dock()
+            return
+        self.bar = self._docked_at = None
+        if self.catcher is not None:
+            self.catcher.destroy()
+            self.catcher = None
+        attach_to_taskbar(self.root.winfo_id(), None)
+        self.root.attributes("-topmost", self.cfg["topmost"])
+        self.render()
+        self.root.update_idletasks()
+        self._place()
+
     def _snap(self) -> tuple:
         """Прилипает к краям того монитора, на котором стоит окно. Возвращает итоговые (x, y)."""
         x, y = self.root.winfo_x(), self.root.winfo_y()
@@ -414,7 +560,7 @@ class Widget:
         self._moved = False
 
     def _drag_move(self, e) -> None:
-        if not self._press:
+        if not self._press or self.bar:
             return
         px0, py0, wx, wy = self._press
         dx, dy = e.x_root - px0, e.y_root - py0
@@ -429,6 +575,10 @@ class Widget:
             save_config(self.cfg)
         elif self._hit_button(_e) is not None:
             self._hit_button(_e)()
+        elif self.bar:
+            self.expanded = not self.expanded
+            self.render()
+            self._dock()
         else:  # короткий клик: «через сколько» ↔ «во сколько»
             self.cfg["reset_abs"] = not self.cfg["reset_abs"]
             if "reset_abs" in self._vars:
@@ -533,6 +683,7 @@ class Widget:
                 self._login_done(*self.login_results.get_nowait())
         except queue.Empty:
             pass
+        self._dock()
         self.root.after(200, self._poll_results)
 
     def _record_history(self, res) -> None:
@@ -653,7 +804,8 @@ class Widget:
         return bool(d.error) or (d.updated_at is not None and now - d.updated_at > STALE_SECONDS)
 
     def _tint(self, color: str) -> str:
-        return core.mix(color, self.pal["bg"], 0.5) if self._stale else color
+        # на прозрачном фоне сильное приглушение делает текст нечитаемым
+        return core.mix(color, self.pal["bg"], 0.25 if self._chrome else 0.5) if self._stale else color
 
     def _fill_color(self, w) -> str:
         col = core.color_for(max(w.percent, 0.0), w.severity, ACCENTS[self.cfg["accent"]])
@@ -696,8 +848,14 @@ class Widget:
                           width=max(self.px(2), 1))
 
     def render(self) -> None:
-        cfg, d, pal, c = self.cfg, self.data, self.pal, self.canvas
+        cfg, c = self.cfg, self.canvas
         now = time.time()
+        strip = self.bar is not None and not self.expanded
+        self.pal = pal = self._strip_palette() if strip else PALETTES[self.theme_name]
+        chrome = pal["bg"] if strip else None
+        if chrome != self._chrome:
+            self._chrome = chrome
+            self._apply_chrome()
         self.k = self.dpi * SIZES[cfg["size"]]
         self._stale = self._is_stale(now)
         px = self.px
@@ -708,7 +866,10 @@ class Widget:
         compact = cfg["compact"] and not self.hovering
 
         y = self._PAD
-        if compact:
+        if strip:
+            self.k = self.dpi  # высоту диктует панель, размер S/M/L тут не действует
+            self._W = px(SYMBOL_W if self.crowded else STRIP_W)
+        elif compact:
             y = self._draw_compact(visible, y, now)
         else:
             y = self._draw_header(y)
@@ -717,6 +878,11 @@ class Widget:
             y = self._draw_session(y, now) if self._has_session(now) else self._draw_context(y)
             y = self._draw_note(y, now)
         height = max(y + self._PAD // 2, px(40))
+        if strip:
+            height = self.bar[1][3] - self.bar[1][1] - px(6)
+            self._draw_symbol(height) if self.crowded else self._draw_strip(height, now)
+            c.configure(width=self._W, height=height)
+            return
 
         # фон рисуем последним и опускаем под всё остальное
         if cfg["rounded"]:
@@ -815,6 +981,54 @@ class Widget:
         c.create_oval(W - PAD - r * 2, y + px(2), W - PAD, y + px(2) + r * 2,
                       fill=self._freshness_color(), outline="")
         return y + px(28)
+
+    def _blocks(self, x: int, y: float, pct: float, color: str) -> None:
+        """Пять косых сегментов: закрашенные — израсходовано (с округлением до 20%), остальные контуром."""
+        px, filled = self.px, round(min(max(pct, 0), 100) / 20)
+        for i in range(5):
+            left, h = x + i * px(12), px(3)
+            self.canvas.create_polygon(left + px(3), y - h, left + px(12), y - h, left + px(9), y + h, left, y + h,
+                                       fill=color if i < filled else "", outline=color)
+
+    def _strip_palette(self) -> dict:
+        pal = STRIP_PALETTES[system_theme("SystemUsesLightTheme")]
+        color = STRIP_COLORS.get(self.cfg["strip_color"])
+        if color is None:
+            return pal
+        return {**pal, "fg": color, "dim": color, "track": core.mix(color, pal["bg"], 0.7)}
+
+    def _draw_symbol(self, height: int) -> None:
+        """Лучистый символ Claude вместо строк, когда на панели тесно."""
+        cx, cy, r = self._W / 2, height / 2, self.px(11)
+        color = STRIP_COLORS.get(self.cfg["strip_color"], CLAUDE_COLOR)
+        for i in range(12):
+            a = math.radians(i * 30 + 8)
+            k = 1 if i % 2 else 0.85
+            self.canvas.create_line(cx, cy, cx + r * k * math.cos(a), cy + r * k * math.sin(a),
+                                    fill=color, width=self.px(2), capstyle="round")
+
+    def _draw_strip(self, height: int, now: float) -> None:
+        """Две строки для панели задач: 5 часов и неделя. Без пульсации."""
+        d, c, pal, px, W = self.data, self.canvas, self.pal, self.px, self._W
+        one = STRIP_COLORS.get(self.cfg["strip_color"])  # один цвет на всё, None — по уровню расхода
+        blocks = self.cfg["strip_view"] == "blocks"
+        name = "Consolas" if blocks else "Segoe UI"
+        font, bold = (name, 8), (name, 8, "bold")
+        rows = [w for w in d.windows if w.kind in ("five_hour", "seven_day")]
+        if not rows:
+            text = "Нужен вход, нажми сюда" if d.auth_error else "Лимиты: нет данных"
+            c.create_text(W / 2, height / 2, text=text, fill=AMBER if d.auth_error and not one else pal["dim"], font=font)
+        for i, w in enumerate(rows):
+            y = height * (2 * i + 1) / (2 * len(rows))
+            col = self._tint(one or core.color_for(max(w.percent, 0), w.severity, ACCENTS[self.cfg["accent"]]))
+            c.create_text(px(8), y, anchor="w", text=core.short_label(w.kind),
+                          fill=RED if d.error and not one else self._tint(pal["fg"]), font=font)
+            if blocks:
+                self._blocks(px(35), y, w.percent, col)
+            else:
+                self._bar(px(36), y - px(2), px(92), px(4), w.percent, col)
+            c.create_text(px(128), y, anchor="e", text=f"{max(w.percent, 0):.0f}%", fill=col, font=bold)
+            c.create_text(W - px(8), y, anchor="e", text=self._reset_text(w, now), fill=self._tint(pal["dim"]), font=font)
 
     def _draw_breakdown(self, y: int) -> int:
         d, c, pal, px, W, PAD = self.data, self.canvas, self.pal, self.px, self._W, self._PAD

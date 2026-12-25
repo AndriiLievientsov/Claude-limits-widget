@@ -17,7 +17,7 @@
 | `test_core.py`, `test_widget_smoke.py` | unittest. Виджетный смоук-тест подменяет `tkinter` заглушкой (Dummy/Var), поэтому работает без дисплея. |
 | `README.md` | Инструкция для пользователя. |
 
-Тесты: `python -m unittest -q` (сейчас 64, все проходят). Запускать после любой правки.
+Тесты: `python -m unittest -q` (сейчас 74, все проходят). Запускать после любой правки.
 
 ## Источники данных (режимы `mode`)
 
@@ -46,7 +46,7 @@
 
 - Конфиг: `~/.claude-limits-widget.json`, значения по умолчанию — `DEFAULTS` в `limits_widget.py`
   (`view` bars/rings, `size` S/M/L, `theme` auto/dark/light, `accent`, `compact`, `pulse`, `snap`, `ghost`,
-  `reset_abs`, `rounded`, `auto_login`, `pace`, `history`, `notify`, `hidden`, `shown_extra`, `show_breakdown`, `alpha`, `topmost`, `x`, `y`).
+  `reset_abs`, `rounded`, `auto_login`, `pace`, `history`, `notify`, `hidden`, `shown_extra`, `show_breakdown`, `show_session`, `taskbar`, `strip_color`, `strip_view` bars/blocks, `alpha`, `topmost`, `x`, `y`).
   Новый ключ добавлять в `DEFAULTS`, валидацию — в `load_config`.
 - Отрисовка: один `Canvas`, `render()` вызывает `_draw_header / _draw_bars | _draw_rings | _draw_compact /
   _draw_breakdown / _draw_context / _draw_note / _draw_login_button`. Кнопки на канвасе — через `_buttons`
@@ -58,6 +58,13 @@
   `pick_monitor`, `snap_position`, `clamp_into`. Прилипание и ограничение позиции считаются по монитору, на котором
   центр окна; отрицательные координаты (монитор слева) работают, геометрия задаётся как `"+-1920+0"`.
   Если монитор отключён — окно уезжает на ближайший.
+- Панель задач (`taskbar`, только Windows): то же окно, `_dock()` раз в 200 мс ставит его у `TrayNotifyWnd`,
+  `_draw_strip` рисует две строки (без пульсации), клик переключает `expanded`. Панель (`Shell_TrayWnd`) назначена
+  владельцем окна, поэтому не перекрывает его; снятый с неё `WS_EX_TOPMOST` = полноэкранное окно, прячемся.
+  Фон полосы прозрачный (`-transparentcolor`, `STRIP_PALETTES` по теме панели `SystemUsesLightTheme`); прозрачные места
+  пропускают клики, поэтому под полосой лежит `catcher` с alpha 0.01. `_chrome` — текущий ключ прозрачности полосы.
+  Когда значки доходят до строк (`crowded`), рисуется `_draw_symbol`. Правый край значков = зеркало левого края
+  окна «Start» (верно только при выравнивании по центру; `MSTaskSwWClass` в Windows 11 отдаёт устаревшую ширину).
 - Цвета шкал: `color_for(percent, severity)` — зелёный → янтарный → красный, пульсация при ≥90%.
 
 ## Правила разработки
