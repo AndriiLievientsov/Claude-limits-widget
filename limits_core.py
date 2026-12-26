@@ -544,6 +544,10 @@ REFRESH_STEPS = [
 ]
 
 
+# claude считает брошенную блокировку ~/.claude/.oauth_refresh.lock свободной через 60 с
+LOCK_BUSY, LOCK_WAIT = "another Claude Code process is refreshing", 65
+
+
 def refresh_login(timeout: float = 90) -> tuple[bool, str]:
     """Просит Claude Code обновить токен входа. Возвращает (получилось, сообщение)."""
     if token_ok():
@@ -551,8 +555,8 @@ def refresh_login(timeout: float = 90) -> tuple[bool, str]:
     exe = find_claude()
     if not exe:
         return False, "Не найден claude. Установи Claude Code и войди: claude auth login"
-    last = ""
-    for args in REFRESH_STEPS:
+    last, steps = "", list(REFRESH_STEPS)
+    for args in steps:
         try:
             res = run_claude(exe, args, timeout)
         except subprocess.TimeoutExpired:
@@ -563,4 +567,9 @@ def refresh_login(timeout: float = 90) -> tuple[bool, str]:
             return True, "Вход обновлён"
         out = (res.stderr or res.stdout or "").strip().splitlines()
         last = out[0][:80] if out else ""
+        if LOCK_BUSY in (res.stderr or "") + (res.stdout or ""):
+            if len(steps) > len(REFRESH_STEPS):
+                return False, "Вход сейчас обновляет другой claude. Попробуй через минуту"
+            time.sleep(LOCK_WAIT)
+            steps.append(args)  # одна повторная попытка
     return False, "Токен не обновился" + (f": {last}" if last else "") + ". Войди вручную: claude auth login"

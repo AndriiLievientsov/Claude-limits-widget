@@ -1,5 +1,6 @@
 import json, os, subprocess, time, types, unittest, tempfile
 from pathlib import Path
+from unittest import mock
 import limits_core as core
 
 NOW = 1_800_000_000.0
@@ -145,6 +146,24 @@ class RefreshLogin(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("не обновился", msg)
         self.assertIn("boom", msg)
+
+    def test_busy_lock_waits_and_retries_once(self):
+        busy = "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh."
+        for ok_after, expected in ((3, "Вход обновлён"), (None, "другой claude")):
+            calls = self.fake(ok_after)
+            fake_run = core.run_claude
+
+            def run(exe, args, timeout):
+                fake_run(exe, args, timeout)
+                return types.SimpleNamespace(stdout=busy if args[0] == "-p" else "", stderr="")
+
+            core.run_claude = run
+            with mock.patch.object(core.time, "sleep") as sleep:
+                ok, msg = core.refresh_login()
+            self.assertEqual(ok, ok_after is not None)
+            self.assertIn(expected, msg)
+            self.assertEqual([c[0] for c in calls], ["auth", "-p", "-p"])
+            sleep.assert_called_once_with(core.LOCK_WAIT)
 
     def test_no_claude(self):
         self.fake(ok_after=None, exe=None)
