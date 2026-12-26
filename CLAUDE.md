@@ -17,7 +17,7 @@
 | `test_core.py`, `test_widget_smoke.py` | unittest. Виджетный смоук-тест подменяет `tkinter` заглушкой (Dummy/Var), поэтому работает без дисплея. |
 | `README.md` | Инструкция для пользователя. |
 
-Тесты: `python -m unittest -q` (сейчас 86, все проходят). Запускать после любой правки.
+Тесты: `python -m unittest -q` (сейчас 87, все проходят). Запускать после любой правки.
 
 ## Источники данных (режимы `mode`)
 
@@ -39,7 +39,8 @@
 
 Кнопка «Обновить вход» на виджете и авто-обновление (`auto_login`): `refresh_login()` по шагам запускает
 `claude auth status`, затем крошечный `claude -p "ok" --max-turns 1 --model haiku --no-session-persistence`
-и каждый раз перечитывает credentials (`token_ok`). Авто: кулдаун 30 мин (`AUTO_LOGIN_COOLDOWN`), максимум
+и каждый раз перечитывает credentials (`token_ok`). Если claude отвечает, что вход обновляет другой процесс
+(блокировка `~/.claude/.oauth_refresh.lock`, живёт 60 с), ждёт `LOCK_WAIT` и повторяет один раз. Авто: кулдаун 30 мин (`AUTO_LOGIN_COOLDOWN`), максимум
 3 подряд неудачи (`AUTO_LOGIN_MAX_FAILS`). Процесс запускается с `CREATE_NO_WINDOW`, cwd — temp, stdin — DEVNULL.
 
 ## Устройство виджета
